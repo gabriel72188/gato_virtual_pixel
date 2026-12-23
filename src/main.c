@@ -600,19 +600,19 @@ static void enter_state(PetState newState) {
 
     switch (newState) {
         case STATE_SIT:
-            g_app.stateDurationMs = (uint32_t)rng_range(16000, 32000);
-            g_app.subCooldownMs = (uint32_t)rng_range(3500, 7500);
+            g_app.stateDurationMs = (uint32_t)rng_range(11000, 20000);
+            g_app.subCooldownMs = (uint32_t)rng_range(2800, 6000);
             break;
         case STATE_STAND:
-            g_app.stateDurationMs = (uint32_t)rng_range(8000, 16000);
+            g_app.stateDurationMs = (uint32_t)rng_range(5000, 10000);
             break;
         case STATE_LOAF:
-            g_app.stateDurationMs = (uint32_t)rng_range(20000, 42000);
-            g_app.subCooldownMs = (uint32_t)rng_range(2400, 5200);
+            g_app.stateDurationMs = (uint32_t)rng_range(14000, 26000);
+            g_app.subCooldownMs = (uint32_t)rng_range(2200, 4800);
             break;
         case STATE_SLEEP_BELLY:
-            g_app.stateDurationMs = (uint32_t)rng_range(32000, 65000);
-            g_app.subCooldownMs = (uint32_t)rng_range(2600, 5800);
+            g_app.stateDurationMs = (uint32_t)rng_range(26000, 52000);
+            g_app.subCooldownMs = (uint32_t)rng_range(2400, 5200);
             g_app.zzzSpawnMs = 700;
             break;
         case STATE_PAUSED_SLEEP:
@@ -784,7 +784,7 @@ static void pick_next_autonomous_state(void) {
     }
 
     int roll = rng_range(0, 99);
-    if (roll < 35) {
+    if (roll < 65) {
         start_random_mobility();
     } else {
         enter_random_resting_state();
