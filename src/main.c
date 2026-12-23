@@ -40,7 +40,30 @@
 #define IDM_TEST_LICK      2024
 #define IDM_TEST_LOAF      2025
 #define IDM_TEST_BELLY     2026
+#define IDM_SETTINGS       2030
 #define IDM_EXIT           2099
+
+/* Settings Window Control IDs */
+#define IDC_CFG_MOVE_PROB  3001
+#define IDC_CFG_SPEED_PCT  3002
+#define IDC_CFG_SIT_MIN    3003
+#define IDC_CFG_SIT_MAX    3004
+#define IDC_CFG_STAND_MIN  3005
+#define IDC_CFG_STAND_MAX  3006
+#define IDC_CFG_LOAF_MIN   3007
+#define IDC_CFG_LOAF_MAX   3008
+#define IDC_CFG_SLEEP_MIN  3009
+#define IDC_CFG_SLEEP_MAX  3010
+#define IDC_CFG_UNI_MIN    3011
+#define IDC_CFG_UNI_MAX    3012
+#define IDC_CFG_GAFAS_MIN  3013
+#define IDC_CFG_GAFAS_MAX  3014
+#define IDC_CFG_W_FLY      3015
+#define IDC_CFG_W_MOTO     3016
+#define IDC_CFG_W_UNI      3017
+#define IDC_CFG_APPLY      3050
+#define IDC_CFG_RESET      3051
+#define IDC_CFG_CLOSE      3052
 
 /* Virtual pixel canvas dimensions (in 1x pixel-art units) */
 #define CANVAS_W           45
@@ -150,14 +173,38 @@ static const uint8_t Z_BIG_GLYPH[7][6] = {
     {1,1,1,1,1,1},
 };
 
+typedef struct {
+    int moveProbPct;     /* 0..100 */
+    int speedPct;        /* 50..200 */
+    int sitMinSec;
+    int sitMaxSec;
+    int standMinSec;
+    int standMaxSec;
+    int loafMinSec;
+    int loafMaxSec;
+    int sleepMinSec;
+    int sleepMaxSec;
+    int unicornMinSec;
+    int unicornMaxSec;
+    int gafasMinShines;
+    int gafasMaxShines;
+    int weightFly;
+    int weightMoto;
+    int weightUnicorn;
+} PetConfig;
+
 /* Global Application State (all static, zero dynamic allocations) */
 static struct {
     HINSTANCE hInstance;
     HWND hwnd;
+    HWND settingsHwnd;
+    HFONT uiFont;
     HICON hIcon;
     UINT msgTaskbarCreated;
     NOTIFYICONDATAW nid;
     bool trayAdded;
+
+    PetConfig cfg;
 
     /* Reusable GDI surface (allocated once per scale change) */
     HDC memDC;
@@ -314,6 +361,131 @@ static void set_autostart(bool enable) {
         }
         RegCloseKey(hKey);
     }
+}
+
+/* ---------------- Behavior Config & INI Persistence ---------------- */
+
+static int clamp_int(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void set_default_config(PetConfig *c) {
+    c->moveProbPct    = 65;
+    c->speedPct       = 100;
+    c->sitMinSec      = 11;
+    c->sitMaxSec      = 20;
+    c->standMinSec    = 5;
+    c->standMaxSec    = 10;
+    c->loafMinSec     = 14;
+    c->loafMaxSec     = 26;
+    c->sleepMinSec    = 26;
+    c->sleepMaxSec    = 52;
+    c->unicornMinSec  = 9;
+    c->unicornMaxSec  = 16;
+    c->gafasMinShines = 2;
+    c->gafasMaxShines = 3;
+    c->weightFly      = 33;
+    c->weightMoto     = 34;
+    c->weightUnicorn  = 33;
+}
+
+static void clamp_config(PetConfig *c) {
+    c->moveProbPct    = clamp_int(c->moveProbPct, 0, 100);
+    c->speedPct       = clamp_int(c->speedPct, 40, 250);
+    c->sitMinSec      = clamp_int(c->sitMinSec, 2, 180);
+    c->sitMaxSec      = clamp_int(c->sitMaxSec, c->sitMinSec, 240);
+    c->standMinSec    = clamp_int(c->standMinSec, 2, 180);
+    c->standMaxSec    = clamp_int(c->standMaxSec, c->standMinSec, 240);
+    c->loafMinSec     = clamp_int(c->loafMinSec, 2, 180);
+    c->loafMaxSec     = clamp_int(c->loafMaxSec, c->loafMinSec, 240);
+    c->sleepMinSec    = clamp_int(c->sleepMinSec, 3, 300);
+    c->sleepMaxSec    = clamp_int(c->sleepMaxSec, c->sleepMinSec, 360);
+    c->unicornMinSec  = clamp_int(c->unicornMinSec, 2, 120);
+    c->unicornMaxSec  = clamp_int(c->unicornMaxSec, c->unicornMinSec, 180);
+    c->gafasMinShines = clamp_int(c->gafasMinShines, 1, 10);
+    c->gafasMaxShines = clamp_int(c->gafasMaxShines, c->gafasMinShines, 12);
+    c->weightFly      = clamp_int(c->weightFly, 0, 100);
+    c->weightMoto     = clamp_int(c->weightMoto, 0, 100);
+    c->weightUnicorn  = clamp_int(c->weightUnicorn, 0, 100);
+    if (c->weightFly + c->weightMoto + c->weightUnicorn <= 0) {
+        c->weightFly = 33;
+        c->weightMoto = 34;
+        c->weightUnicorn = 33;
+    }
+}
+
+static bool get_ini_path(wchar_t *outBuf, DWORD cap) {
+    DWORD len = GetModuleFileNameW(NULL, outBuf, cap);
+    if (len == 0 || len >= cap) return false;
+    while (len > 0 && outBuf[len - 1] != L'\\' && outBuf[len - 1] != L'/') {
+        len--;
+    }
+    const wchar_t *fname = L"gatito_ajustes.ini";
+    DWORD flen = (DWORD)lstrlenW(fname);
+    if (len + flen + 1 >= cap) return false;
+    for (DWORD i = 0; i <= flen; ++i) {
+        outBuf[len + i] = fname[i];
+    }
+    return true;
+}
+
+static void write_ini_int(const wchar_t *path, const wchar_t *key, int val) {
+    wchar_t buf[32];
+    wsprintfW(buf, L"%d", val);
+    WritePrivateProfileStringW(L"Comportamiento", key, buf, path);
+}
+
+static void load_config_ini(void) {
+    set_default_config(&g_app.cfg);
+    wchar_t path[MAX_PATH];
+    if (!get_ini_path(path, MAX_PATH)) return;
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
+
+    const wchar_t *sec = L"Comportamiento";
+    PetConfig *c = &g_app.cfg;
+    c->moveProbPct    = (int)GetPrivateProfileIntW(sec, L"ProbabilidadMoverPct", c->moveProbPct, path);
+    c->speedPct       = (int)GetPrivateProfileIntW(sec, L"VelocidadPct",         c->speedPct, path);
+    c->sitMinSec      = (int)GetPrivateProfileIntW(sec, L"SentadoMinSeg",        c->sitMinSec, path);
+    c->sitMaxSec      = (int)GetPrivateProfileIntW(sec, L"SentadoMaxSeg",        c->sitMaxSec, path);
+    c->standMinSec    = (int)GetPrivateProfileIntW(sec, L"ParadoMinSeg",         c->standMinSec, path);
+    c->standMaxSec    = (int)GetPrivateProfileIntW(sec, L"ParadoMaxSeg",         c->standMaxSec, path);
+    c->loafMinSec     = (int)GetPrivateProfileIntW(sec, L"TumbadoMinSeg",        c->loafMinSec, path);
+    c->loafMaxSec     = (int)GetPrivateProfileIntW(sec, L"TumbadoMaxSeg",        c->loafMaxSec, path);
+    c->sleepMinSec    = (int)GetPrivateProfileIntW(sec, L"DormidoMinSeg",        c->sleepMinSec, path);
+    c->sleepMaxSec    = (int)GetPrivateProfileIntW(sec, L"DormidoMaxSeg",        c->sleepMaxSec, path);
+    c->unicornMinSec  = (int)GetPrivateProfileIntW(sec, L"UnicornioMinSeg",      c->unicornMinSec, path);
+    c->unicornMaxSec  = (int)GetPrivateProfileIntW(sec, L"UnicornioMaxSeg",      c->unicornMaxSec, path);
+    c->gafasMinShines = (int)GetPrivateProfileIntW(sec, L"GafasBrillosMin",      c->gafasMinShines, path);
+    c->gafasMaxShines = (int)GetPrivateProfileIntW(sec, L"GafasBrillosMax",      c->gafasMaxShines, path);
+    c->weightFly      = (int)GetPrivateProfileIntW(sec, L"PesoAlitas",           c->weightFly, path);
+    c->weightMoto     = (int)GetPrivateProfileIntW(sec, L"PesoMoto",             c->weightMoto, path);
+    c->weightUnicorn  = (int)GetPrivateProfileIntW(sec, L"PesoUnicornio",        c->weightUnicorn, path);
+    clamp_config(c);
+}
+
+static void save_config_ini(void) {
+    wchar_t path[MAX_PATH];
+    if (!get_ini_path(path, MAX_PATH)) return;
+    const PetConfig *c = &g_app.cfg;
+    write_ini_int(path, L"ProbabilidadMoverPct", c->moveProbPct);
+    write_ini_int(path, L"VelocidadPct",         c->speedPct);
+    write_ini_int(path, L"SentadoMinSeg",        c->sitMinSec);
+    write_ini_int(path, L"SentadoMaxSeg",        c->sitMaxSec);
+    write_ini_int(path, L"ParadoMinSeg",         c->standMinSec);
+    write_ini_int(path, L"ParadoMaxSeg",         c->standMaxSec);
+    write_ini_int(path, L"TumbadoMinSeg",        c->loafMinSec);
+    write_ini_int(path, L"TumbadoMaxSeg",        c->loafMaxSec);
+    write_ini_int(path, L"DormidoMinSeg",        c->sleepMinSec);
+    write_ini_int(path, L"DormidoMaxSeg",        c->sleepMaxSec);
+    write_ini_int(path, L"UnicornioMinSeg",      c->unicornMinSec);
+    write_ini_int(path, L"UnicornioMaxSeg",      c->unicornMaxSec);
+    write_ini_int(path, L"GafasBrillosMin",      c->gafasMinShines);
+    write_ini_int(path, L"GafasBrillosMax",      c->gafasMaxShines);
+    write_ini_int(path, L"PesoAlitas",           c->weightFly);
+    write_ini_int(path, L"PesoMoto",             c->weightMoto);
+    write_ini_int(path, L"PesoUnicornio",        c->weightUnicorn);
 }
 
 /* ---------------- Screen / Work Area Helpers ---------------- */
@@ -600,18 +772,18 @@ static void enter_state(PetState newState) {
 
     switch (newState) {
         case STATE_SIT:
-            g_app.stateDurationMs = (uint32_t)rng_range(11000, 20000);
+            g_app.stateDurationMs = (uint32_t)rng_range(g_app.cfg.sitMinSec * 1000, g_app.cfg.sitMaxSec * 1000);
             g_app.subCooldownMs = (uint32_t)rng_range(2800, 6000);
             break;
         case STATE_STAND:
-            g_app.stateDurationMs = (uint32_t)rng_range(5000, 10000);
+            g_app.stateDurationMs = (uint32_t)rng_range(g_app.cfg.standMinSec * 1000, g_app.cfg.standMaxSec * 1000);
             break;
         case STATE_LOAF:
-            g_app.stateDurationMs = (uint32_t)rng_range(14000, 26000);
+            g_app.stateDurationMs = (uint32_t)rng_range(g_app.cfg.loafMinSec * 1000, g_app.cfg.loafMaxSec * 1000);
             g_app.subCooldownMs = (uint32_t)rng_range(2200, 4800);
             break;
         case STATE_SLEEP_BELLY:
-            g_app.stateDurationMs = (uint32_t)rng_range(26000, 52000);
+            g_app.stateDurationMs = (uint32_t)rng_range(g_app.cfg.sleepMinSec * 1000, g_app.cfg.sleepMaxSec * 1000);
             g_app.subCooldownMs = (uint32_t)rng_range(2400, 5200);
             g_app.zzzSpawnMs = 700;
             break;
@@ -629,7 +801,7 @@ static void enter_state(PetState newState) {
             g_app.stateDurationMs = 950; /* proud pause after transforming before takeoff */
             break;
         case STATE_UNICORN_STAY:
-            g_app.stateDurationMs = (uint32_t)rng_range(9000, 16000);
+            g_app.stateDurationMs = (uint32_t)rng_range(g_app.cfg.unicornMinSec * 1000, g_app.cfg.unicornMaxSec * 1000);
             g_app.subAction = 1; /* start with a majestic mane wave upon landing */
             g_app.subCooldownMs = (uint32_t)rng_range(1800, 3200);
             break;
@@ -656,7 +828,7 @@ static void trigger_sit_gafas(void) {
     g_app.animFrame = 0;
     g_app.animElapsedMs = 0;
     g_app.animLoopsDone = 0;
-    g_app.animLoopsTarget = rng_range(2, 3);
+    g_app.animLoopsTarget = rng_range(g_app.cfg.gafasMinShines, g_app.cfg.gafasMaxShines);
     update_timer_rate();
 }
 
@@ -753,10 +925,19 @@ static void start_random_mobility(void) {
     get_work_area(&wa);
     bool onTaskbar = fabsf(g_app.posY - get_taskbar_rest_y(&wa)) <= (float)(12 * g_app.scale);
 
-    int roll = rng_range(0, 99);
-    if (onTaskbar && roll < 34) {
+    int wFly  = g_app.cfg.weightFly;
+    int wMoto = onTaskbar ? g_app.cfg.weightMoto : 0;
+    int wUni  = g_app.cfg.weightUnicorn;
+    int total = wFly + wMoto + wUni;
+    if (total <= 0) {
+        start_fly_to_random_destination();
+        return;
+    }
+
+    int roll = rng_range(0, total - 1);
+    if (roll < wMoto) {
         start_moto_ride();
-    } else if (roll < 67) {
+    } else if (roll < wMoto + wUni) {
         start_unicorn_flight();
     } else {
         start_fly_to_random_destination();
@@ -784,7 +965,7 @@ static void pick_next_autonomous_state(void) {
     }
 
     int roll = rng_range(0, 99);
-    if (roll < 65) {
+    if (roll < g_app.cfg.moveProbPct) {
         start_random_mobility();
     } else {
         enter_random_resting_state();
@@ -1049,7 +1230,7 @@ static void update_simulation(uint32_t dt_ms) {
             float dx = g_app.targetX - g_app.posX;
             float dy = g_app.targetY - g_app.posY;
             float dist = sqrtf(dx * dx + dy * dy);
-            float speed = (float)(65 + g_app.scale * 16);
+            float speed = (float)(65 + g_app.scale * 16) * ((float)g_app.cfg.speedPct / 100.0f);
             float step = speed * ((float)dt_ms / 1000.0f);
 
             if (dist <= step + 1.5f) {
@@ -1076,7 +1257,7 @@ static void update_simulation(uint32_t dt_ms) {
                 g_app.animFrame = (g_app.animFrame + 1) % FRAMES_MOTO;
             }
             float dx = g_app.targetX - g_app.posX;
-            float speed = (float)(115 + g_app.scale * 24);
+            float speed = (float)(115 + g_app.scale * 24) * ((float)g_app.cfg.speedPct / 100.0f);
             float step = speed * ((float)dt_ms / 1000.0f);
 
             if (fabsf(dx) <= step + 1.5f) {
@@ -1118,7 +1299,7 @@ static void update_simulation(uint32_t dt_ms) {
             float dx = g_app.targetX - g_app.posX;
             float dy = g_app.targetY - g_app.posY;
             float dist = sqrtf(dx * dx + dy * dy);
-            float speed = (float)(100 + g_app.scale * 22);
+            float speed = (float)(100 + g_app.scale * 22) * ((float)g_app.cfg.speedPct / 100.0f);
             float step = speed * ((float)dt_ms / 1000.0f);
 
             if (dist <= step + 2.0f) {
@@ -1336,6 +1517,211 @@ static void render_and_present(bool forceRedraw) {
     g_app.lastWinY = winY;
 }
 
+/* ---------------- Native Win32 Settings Window ---------------- */
+
+static void set_ctrl_int(HWND parent, int ctrlId, int val) {
+    wchar_t buf[32];
+    wsprintfW(buf, L"%d", val);
+    SetDlgItemTextW(parent, ctrlId, buf);
+}
+
+static int get_ctrl_int(HWND parent, int ctrlId, int fallback) {
+    BOOL ok = FALSE;
+    UINT v = GetDlgItemInt(parent, ctrlId, &ok, FALSE);
+    return ok ? (int)v : fallback;
+}
+
+static void populate_settings_controls(HWND hwnd) {
+    const PetConfig *c = &g_app.cfg;
+    set_ctrl_int(hwnd, IDC_CFG_MOVE_PROB, c->moveProbPct);
+    set_ctrl_int(hwnd, IDC_CFG_SPEED_PCT, c->speedPct);
+    set_ctrl_int(hwnd, IDC_CFG_SIT_MIN,   c->sitMinSec);
+    set_ctrl_int(hwnd, IDC_CFG_SIT_MAX,   c->sitMaxSec);
+    set_ctrl_int(hwnd, IDC_CFG_STAND_MIN, c->standMinSec);
+    set_ctrl_int(hwnd, IDC_CFG_STAND_MAX, c->standMaxSec);
+    set_ctrl_int(hwnd, IDC_CFG_LOAF_MIN,  c->loafMinSec);
+    set_ctrl_int(hwnd, IDC_CFG_LOAF_MAX,  c->loafMaxSec);
+    set_ctrl_int(hwnd, IDC_CFG_SLEEP_MIN, c->sleepMinSec);
+    set_ctrl_int(hwnd, IDC_CFG_SLEEP_MAX, c->sleepMaxSec);
+    set_ctrl_int(hwnd, IDC_CFG_UNI_MIN,   c->unicornMinSec);
+    set_ctrl_int(hwnd, IDC_CFG_UNI_MAX,   c->unicornMaxSec);
+    set_ctrl_int(hwnd, IDC_CFG_GAFAS_MIN, c->gafasMinShines);
+    set_ctrl_int(hwnd, IDC_CFG_GAFAS_MAX, c->gafasMaxShines);
+    set_ctrl_int(hwnd, IDC_CFG_W_FLY,     c->weightFly);
+    set_ctrl_int(hwnd, IDC_CFG_W_MOTO,    c->weightMoto);
+    set_ctrl_int(hwnd, IDC_CFG_W_UNI,     c->weightUnicorn);
+}
+
+static void read_settings_controls(HWND hwnd) {
+    PetConfig *c = &g_app.cfg;
+    c->moveProbPct    = get_ctrl_int(hwnd, IDC_CFG_MOVE_PROB, c->moveProbPct);
+    c->speedPct       = get_ctrl_int(hwnd, IDC_CFG_SPEED_PCT, c->speedPct);
+    c->sitMinSec      = get_ctrl_int(hwnd, IDC_CFG_SIT_MIN,   c->sitMinSec);
+    c->sitMaxSec      = get_ctrl_int(hwnd, IDC_CFG_SIT_MAX,   c->sitMaxSec);
+    c->standMinSec    = get_ctrl_int(hwnd, IDC_CFG_STAND_MIN, c->standMinSec);
+    c->standMaxSec    = get_ctrl_int(hwnd, IDC_CFG_STAND_MAX, c->standMaxSec);
+    c->loafMinSec     = get_ctrl_int(hwnd, IDC_CFG_LOAF_MIN,  c->loafMinSec);
+    c->loafMaxSec     = get_ctrl_int(hwnd, IDC_CFG_LOAF_MAX,  c->loafMaxSec);
+    c->sleepMinSec    = get_ctrl_int(hwnd, IDC_CFG_SLEEP_MIN, c->sleepMinSec);
+    c->sleepMaxSec    = get_ctrl_int(hwnd, IDC_CFG_SLEEP_MAX, c->sleepMaxSec);
+    c->unicornMinSec  = get_ctrl_int(hwnd, IDC_CFG_UNI_MIN,   c->unicornMinSec);
+    c->unicornMaxSec  = get_ctrl_int(hwnd, IDC_CFG_UNI_MAX,   c->unicornMaxSec);
+    c->gafasMinShines = get_ctrl_int(hwnd, IDC_CFG_GAFAS_MIN, c->gafasMinShines);
+    c->gafasMaxShines = get_ctrl_int(hwnd, IDC_CFG_GAFAS_MAX, c->gafasMaxShines);
+    c->weightFly      = get_ctrl_int(hwnd, IDC_CFG_W_FLY,     c->weightFly);
+    c->weightMoto     = get_ctrl_int(hwnd, IDC_CFG_W_MOTO,    c->weightMoto);
+    c->weightUnicorn  = get_ctrl_int(hwnd, IDC_CFG_W_UNI,     c->weightUnicorn);
+    clamp_config(c);
+}
+
+static HWND add_ctrl(HWND parent, const wchar_t *cls, const wchar_t *text, DWORD style,
+                     int x, int y, int w, int h, int id) {
+    HWND ctrl = CreateWindowExW(
+        0, cls, text, WS_CHILD | WS_VISIBLE | style,
+        x, y, w, h, parent, (HMENU)(INT_PTR)id, g_app.hInstance, NULL
+    );
+    if (ctrl && g_app.uiFont) {
+        SendMessageW(ctrl, WM_SETFONT, (WPARAM)g_app.uiFont, TRUE);
+    }
+    return ctrl;
+}
+
+static void add_range_row(HWND parent, const wchar_t *label, int y, int idMin, int idMax) {
+    add_ctrl(parent, L"STATIC", label, SS_LEFT, 16, y + 3, 195, 20, 0);
+    add_ctrl(parent, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 218, y, 48, 22, idMin);
+    add_ctrl(parent, L"STATIC", L"a", SS_CENTER, 270, y + 3, 14, 20, 0);
+    add_ctrl(parent, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 288, y, 48, 22, idMax);
+}
+
+static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            int y = 14;
+            add_ctrl(hwnd, L"STATIC", L"Probabilidad de moverse (0-100%):", SS_LEFT, 16, y + 3, 210, 20, 0);
+            add_ctrl(hwnd, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 232, y, 56, 22, IDC_CFG_MOVE_PROB);
+            y += 28;
+
+            add_ctrl(hwnd, L"STATIC", L"Velocidad desplazamiento (40-250%):", SS_LEFT, 16, y + 3, 210, 20, 0);
+            add_ctrl(hwnd, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 232, y, 56, 22, IDC_CFG_SPEED_PCT);
+            y += 34;
+
+            add_range_row(hwnd, L"Sentado (seg):",              y, IDC_CFG_SIT_MIN,   IDC_CFG_SIT_MAX);   y += 28;
+            add_range_row(hwnd, L"Parado en 4 patas (seg):",    y, IDC_CFG_STAND_MIN, IDC_CFG_STAND_MAX); y += 28;
+            add_range_row(hwnd, L"Tumbado descansando (seg):",  y, IDC_CFG_LOAF_MIN,  IDC_CFG_LOAF_MAX);  y += 28;
+            add_range_row(hwnd, L"Dormido patas arriba (seg):", y, IDC_CFG_SLEEP_MIN, IDC_CFG_SLEEP_MAX); y += 28;
+            add_range_row(hwnd, L"Unicornio al aterrizar (seg):", y, IDC_CFG_UNI_MIN, IDC_CFG_UNI_MAX);   y += 28;
+            add_range_row(hwnd, L"Brillos con gafas (veces):",  y, IDC_CFG_GAFAS_MIN, IDC_CFG_GAFAS_MAX); y += 34;
+
+            add_ctrl(hwnd, L"STATIC", L"Pesos movilidad (Alitas / Moto / Unicornio):", SS_LEFT, 16, y, 320, 18, 0);
+            y += 22;
+            add_ctrl(hwnd, L"STATIC", L"Alitas:", SS_LEFT, 16, y + 3, 44, 20, 0);
+            add_ctrl(hwnd, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 60, y, 42, 22, IDC_CFG_W_FLY);
+            add_ctrl(hwnd, L"STATIC", L"Moto:", SS_LEFT, 114, y + 3, 38, 20, 0);
+            add_ctrl(hwnd, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 154, y, 42, 22, IDC_CFG_W_MOTO);
+            add_ctrl(hwnd, L"STATIC", L"Unicornio:", SS_LEFT, 208, y + 3, 62, 20, 0);
+            add_ctrl(hwnd, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 272, y, 42, 22, IDC_CFG_W_UNI);
+            y += 38;
+
+            add_ctrl(hwnd, L"BUTTON", L"Aplicar y guardar", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, y, 130, 28, IDC_CFG_APPLY);
+            add_ctrl(hwnd, L"BUTTON", L"Restaurar", BS_PUSHBUTTON | WS_TABSTOP, 156, y, 88, 28, IDC_CFG_RESET);
+            add_ctrl(hwnd, L"BUTTON", L"Cerrar", BS_PUSHBUTTON | WS_TABSTOP, 254, y, 82, 28, IDC_CFG_CLOSE);
+
+            populate_settings_controls(hwnd);
+            return 0;
+        }
+
+        case WM_COMMAND: {
+            switch (LOWORD(wParam)) {
+                case IDC_CFG_APPLY:
+                    read_settings_controls(hwnd);
+                    populate_settings_controls(hwnd); /* reflect clamped values */
+                    save_config_ini();
+                    /* Also refresh current resting state duration so changes feel immediate */
+                    if (g_app.state == STATE_SIT || g_app.state == STATE_STAND ||
+                        g_app.state == STATE_LOAF || g_app.state == STATE_SLEEP_BELLY) {
+                        enter_state(g_app.state);
+                    }
+                    break;
+
+                case IDC_CFG_RESET:
+                    set_default_config(&g_app.cfg);
+                    populate_settings_controls(hwnd);
+                    save_config_ini();
+                    break;
+
+                case IDC_CFG_CLOSE:
+                    DestroyWindow(hwnd);
+                    break;
+            }
+            return 0;
+        }
+
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+
+        case WM_DESTROY:
+            g_app.settingsHwnd = NULL;
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void open_settings_window(void) {
+    if (g_app.settingsHwnd && IsWindow(g_app.settingsHwnd)) {
+        SetForegroundWindow(g_app.settingsHwnd);
+        return;
+    }
+
+    static bool regDone = false;
+    if (!regDone) {
+        WNDCLASSEXW sc;
+        ZeroMemory(&sc, sizeof(sc));
+        sc.cbSize = sizeof(sc);
+        sc.lpfnWndProc = SettingsWndProc;
+        sc.hInstance = g_app.hInstance;
+        sc.hIcon = g_app.hIcon;
+        sc.hIconSm = g_app.hIcon;
+        sc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        sc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        sc.lpszClassName = L"GatoGrisSettingsClass";
+        if (RegisterClassExW(&sc)) regDone = true;
+    }
+
+    if (!g_app.uiFont) {
+        NONCLIENTMETRICSW ncm;
+        ZeroMemory(&ncm, sizeof(ncm));
+        ncm.cbSize = sizeof(ncm);
+        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+            g_app.uiFont = CreateFontIndirectW(&ncm.lfMessageFont);
+        }
+        if (!g_app.uiFont) {
+            g_app.uiFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        }
+    }
+
+    RECT wa;
+    get_work_area(&wa);
+    int w = 368;
+    int h = 398;
+    int x = (wa.left + wa.right - w) / 2;
+    int y = (wa.top + wa.bottom - h) / 2;
+
+    g_app.settingsHwnd = CreateWindowExW(
+        WS_EX_TOPMOST,
+        L"GatoGrisSettingsClass",
+        L"Ajustes de comportamiento - Gatito Gris",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        x, y, w, h,
+        NULL, NULL, g_app.hInstance, NULL
+    );
+
+    if (g_app.settingsHwnd) {
+        ShowWindow(g_app.settingsHwnd, SW_SHOW);
+        SetForegroundWindow(g_app.settingsHwnd);
+    }
+}
+
 /* ---------------- System Tray & Context Menu ---------------- */
 
 static void add_tray_icon(void) {
@@ -1384,6 +1770,7 @@ static void show_context_menu(HWND hwnd) {
 
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hSizeMenu, L"Tama\u00F1o del gatito");
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hTestMenu, L"Probar acci\u00F3n");
+    AppendMenuW(hMenu, MF_STRING, IDM_SETTINGS, L"Ajustes de comportamiento...");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
 
     bool isPaused = (g_app.state == STATE_PAUSED_SLEEP);
@@ -1633,6 +2020,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     render_and_present(true);
                     break;
 
+                case IDM_SETTINGS:
+                    open_settings_window();
+                    break;
+
                 case IDM_EXIT:
                     DestroyWindow(hwnd);
                     break;
@@ -1659,6 +2050,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_DESTROY: {
             KillTimer(hwnd, TIMER_ID_MAIN);
+            if (g_app.settingsHwnd && IsWindow(g_app.settingsHwnd)) {
+                DestroyWindow(g_app.settingsHwnd);
+            }
+            if (g_app.uiFont && g_app.uiFont != (HFONT)GetStockObject(DEFAULT_GUI_FONT)) {
+                DeleteObject(g_app.uiFont);
+                g_app.uiFont = NULL;
+            }
             remove_tray_icon();
             free_surface();
             PostQuitMessage(0);
@@ -1701,6 +2099,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     ZeroMemory(&g_app, sizeof(g_app));
     g_app.hInstance = hInstance;
+    load_config_ini();
     g_app.rng = GetTickCount() ^ (uint32_t)GetCurrentProcessId() ^ 0xA53C9E17u;
     if (g_app.rng == 0) g_app.rng = 0x12345678u;
     g_app.msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -1767,6 +2166,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (g_app.settingsHwnd && IsDialogMessageW(g_app.settingsHwnd, &msg)) {
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
