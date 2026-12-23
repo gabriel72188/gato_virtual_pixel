@@ -1,0 +1,9 @@
+# Build intermediates & temp files
+*.o
+*.obj
+*.tmp
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
