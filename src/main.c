@@ -416,76 +416,75 @@ static void clamp_config(PetConfig *c) {
     }
 }
 
-static bool get_ini_path(wchar_t *outBuf, DWORD cap) {
-    DWORD len = GetModuleFileNameW(NULL, outBuf, cap);
-    if (len == 0 || len >= cap) return false;
-    while (len > 0 && outBuf[len - 1] != L'\\' && outBuf[len - 1] != L'/') {
-        len--;
+static int read_reg_int(HKEY hKey, const wchar_t *name, int fallback) {
+    DWORD val = 0;
+    DWORD type = 0;
+    DWORD size = sizeof(val);
+    if (RegQueryValueExW(hKey, name, NULL, &type, (LPBYTE)&val, &size) == ERROR_SUCCESS && type == REG_DWORD) {
+        return (int)val;
     }
-    const wchar_t *fname = L"gatito_ajustes.ini";
-    DWORD flen = (DWORD)lstrlenW(fname);
-    if (len + flen + 1 >= cap) return false;
-    for (DWORD i = 0; i <= flen; ++i) {
-        outBuf[len + i] = fname[i];
-    }
-    return true;
+    return fallback;
 }
 
-static void write_ini_int(const wchar_t *path, const wchar_t *key, int val) {
-    wchar_t buf[32];
-    wsprintfW(buf, L"%d", val);
-    WritePrivateProfileStringW(L"Comportamiento", key, buf, path);
+static void write_reg_int(HKEY hKey, const wchar_t *name, int val) {
+    DWORD d = (DWORD)val;
+    RegSetValueExW(hKey, name, 0, REG_DWORD, (const BYTE *)&d, sizeof(d));
 }
 
-static void load_config_ini(void) {
+static void load_config_reg(void) {
     set_default_config(&g_app.cfg);
-    wchar_t path[MAX_PATH];
-    if (!get_ini_path(path, MAX_PATH)) return;
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, REG_SETTINGS_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return;
+    }
 
-    const wchar_t *sec = L"Comportamiento";
     PetConfig *c = &g_app.cfg;
-    c->moveProbPct    = (int)GetPrivateProfileIntW(sec, L"ProbabilidadMoverPct", c->moveProbPct, path);
-    c->speedPct       = (int)GetPrivateProfileIntW(sec, L"VelocidadPct",         c->speedPct, path);
-    c->sitMinSec      = (int)GetPrivateProfileIntW(sec, L"SentadoMinSeg",        c->sitMinSec, path);
-    c->sitMaxSec      = (int)GetPrivateProfileIntW(sec, L"SentadoMaxSeg",        c->sitMaxSec, path);
-    c->standMinSec    = (int)GetPrivateProfileIntW(sec, L"ParadoMinSeg",         c->standMinSec, path);
-    c->standMaxSec    = (int)GetPrivateProfileIntW(sec, L"ParadoMaxSeg",         c->standMaxSec, path);
-    c->loafMinSec     = (int)GetPrivateProfileIntW(sec, L"TumbadoMinSeg",        c->loafMinSec, path);
-    c->loafMaxSec     = (int)GetPrivateProfileIntW(sec, L"TumbadoMaxSeg",        c->loafMaxSec, path);
-    c->sleepMinSec    = (int)GetPrivateProfileIntW(sec, L"DormidoMinSeg",        c->sleepMinSec, path);
-    c->sleepMaxSec    = (int)GetPrivateProfileIntW(sec, L"DormidoMaxSeg",        c->sleepMaxSec, path);
-    c->unicornMinSec  = (int)GetPrivateProfileIntW(sec, L"UnicornioMinSeg",      c->unicornMinSec, path);
-    c->unicornMaxSec  = (int)GetPrivateProfileIntW(sec, L"UnicornioMaxSeg",      c->unicornMaxSec, path);
-    c->gafasMinShines = (int)GetPrivateProfileIntW(sec, L"GafasBrillosMin",      c->gafasMinShines, path);
-    c->gafasMaxShines = (int)GetPrivateProfileIntW(sec, L"GafasBrillosMax",      c->gafasMaxShines, path);
-    c->weightFly      = (int)GetPrivateProfileIntW(sec, L"PesoAlitas",           c->weightFly, path);
-    c->weightMoto     = (int)GetPrivateProfileIntW(sec, L"PesoMoto",             c->weightMoto, path);
-    c->weightUnicorn  = (int)GetPrivateProfileIntW(sec, L"PesoUnicornio",        c->weightUnicorn, path);
+    c->moveProbPct    = read_reg_int(hKey, L"ProbabilidadMoverPct", c->moveProbPct);
+    c->speedPct       = read_reg_int(hKey, L"VelocidadPct",         c->speedPct);
+    c->sitMinSec      = read_reg_int(hKey, L"SentadoMinSeg",        c->sitMinSec);
+    c->sitMaxSec      = read_reg_int(hKey, L"SentadoMaxSeg",        c->sitMaxSec);
+    c->standMinSec    = read_reg_int(hKey, L"ParadoMinSeg",         c->standMinSec);
+    c->standMaxSec    = read_reg_int(hKey, L"ParadoMaxSeg",         c->standMaxSec);
+    c->loafMinSec     = read_reg_int(hKey, L"TumbadoMinSeg",        c->loafMinSec);
+    c->loafMaxSec     = read_reg_int(hKey, L"TumbadoMaxSeg",        c->loafMaxSec);
+    c->sleepMinSec    = read_reg_int(hKey, L"DormidoMinSeg",        c->sleepMinSec);
+    c->sleepMaxSec    = read_reg_int(hKey, L"DormidoMaxSeg",        c->sleepMaxSec);
+    c->unicornMinSec  = read_reg_int(hKey, L"UnicornioMinSeg",      c->unicornMinSec);
+    c->unicornMaxSec  = read_reg_int(hKey, L"UnicornioMaxSeg",      c->unicornMaxSec);
+    c->gafasMinShines = read_reg_int(hKey, L"GafasBrillosMin",      c->gafasMinShines);
+    c->gafasMaxShines = read_reg_int(hKey, L"GafasBrillosMax",      c->gafasMaxShines);
+    c->weightFly      = read_reg_int(hKey, L"PesoAlitas",           c->weightFly);
+    c->weightMoto     = read_reg_int(hKey, L"PesoMoto",             c->weightMoto);
+    c->weightUnicorn  = read_reg_int(hKey, L"PesoUnicornio",        c->weightUnicorn);
+    RegCloseKey(hKey);
     clamp_config(c);
 }
 
-static void save_config_ini(void) {
-    wchar_t path[MAX_PATH];
-    if (!get_ini_path(path, MAX_PATH)) return;
+static void save_config_reg(void) {
+    HKEY hKey = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_SETTINGS_KEY, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS) {
+        return;
+    }
+
     const PetConfig *c = &g_app.cfg;
-    write_ini_int(path, L"ProbabilidadMoverPct", c->moveProbPct);
-    write_ini_int(path, L"VelocidadPct",         c->speedPct);
-    write_ini_int(path, L"SentadoMinSeg",        c->sitMinSec);
-    write_ini_int(path, L"SentadoMaxSeg",        c->sitMaxSec);
-    write_ini_int(path, L"ParadoMinSeg",         c->standMinSec);
-    write_ini_int(path, L"ParadoMaxSeg",         c->standMaxSec);
-    write_ini_int(path, L"TumbadoMinSeg",        c->loafMinSec);
-    write_ini_int(path, L"TumbadoMaxSeg",        c->loafMaxSec);
-    write_ini_int(path, L"DormidoMinSeg",        c->sleepMinSec);
-    write_ini_int(path, L"DormidoMaxSeg",        c->sleepMaxSec);
-    write_ini_int(path, L"UnicornioMinSeg",      c->unicornMinSec);
-    write_ini_int(path, L"UnicornioMaxSeg",      c->unicornMaxSec);
-    write_ini_int(path, L"GafasBrillosMin",      c->gafasMinShines);
-    write_ini_int(path, L"GafasBrillosMax",      c->gafasMaxShines);
-    write_ini_int(path, L"PesoAlitas",           c->weightFly);
-    write_ini_int(path, L"PesoMoto",             c->weightMoto);
-    write_ini_int(path, L"PesoUnicornio",        c->weightUnicorn);
+    write_reg_int(hKey, L"ProbabilidadMoverPct", c->moveProbPct);
+    write_reg_int(hKey, L"VelocidadPct",         c->speedPct);
+    write_reg_int(hKey, L"SentadoMinSeg",        c->sitMinSec);
+    write_reg_int(hKey, L"SentadoMaxSeg",        c->sitMaxSec);
+    write_reg_int(hKey, L"ParadoMinSeg",         c->standMinSec);
+    write_reg_int(hKey, L"ParadoMaxSeg",         c->standMaxSec);
+    write_reg_int(hKey, L"TumbadoMinSeg",        c->loafMinSec);
+    write_reg_int(hKey, L"TumbadoMaxSeg",        c->loafMaxSec);
+    write_reg_int(hKey, L"DormidoMinSeg",        c->sleepMinSec);
+    write_reg_int(hKey, L"DormidoMaxSeg",        c->sleepMaxSec);
+    write_reg_int(hKey, L"UnicornioMinSeg",      c->unicornMinSec);
+    write_reg_int(hKey, L"UnicornioMaxSeg",      c->unicornMaxSec);
+    write_reg_int(hKey, L"GafasBrillosMin",      c->gafasMinShines);
+    write_reg_int(hKey, L"GafasBrillosMax",      c->gafasMaxShines);
+    write_reg_int(hKey, L"PesoAlitas",           c->weightFly);
+    write_reg_int(hKey, L"PesoMoto",             c->weightMoto);
+    write_reg_int(hKey, L"PesoUnicornio",        c->weightUnicorn);
+    RegCloseKey(hKey);
 }
 
 /* ---------------- Screen / Work Area Helpers ---------------- */
@@ -1635,7 +1634,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 case IDC_CFG_APPLY:
                     read_settings_controls(hwnd);
                     populate_settings_controls(hwnd); /* reflect clamped values */
-                    save_config_ini();
+                    save_config_reg();
                     /* Also refresh current resting state duration so changes feel immediate */
                     if (g_app.state == STATE_SIT || g_app.state == STATE_STAND ||
                         g_app.state == STATE_LOAF || g_app.state == STATE_SLEEP_BELLY) {
@@ -1646,7 +1645,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 case IDC_CFG_RESET:
                     set_default_config(&g_app.cfg);
                     populate_settings_controls(hwnd);
-                    save_config_ini();
+                    save_config_reg();
                     break;
 
                 case IDC_CFG_CLOSE:
@@ -2099,7 +2098,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     ZeroMemory(&g_app, sizeof(g_app));
     g_app.hInstance = hInstance;
-    load_config_ini();
+    load_config_reg();
     g_app.rng = GetTickCount() ^ (uint32_t)GetCurrentProcessId() ^ 0xA53C9E17u;
     if (g_app.rng == 0) g_app.rng = 0x12345678u;
     g_app.msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
